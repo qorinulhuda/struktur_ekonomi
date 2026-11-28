@@ -1,0 +1,2270 @@
+---
+title: "Sumatranomics 7 Final"
+author: "Huda"
+date: "2026-08-28"
+output: html_document
+---
+
+#Import dan persiapan data
+```{r}
+# ============================================================
+# 0. PERSIAPAN
+# ============================================================
+
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(openxlsx)
+library(deaR)
+library(ggplot2)
+library(ggrepel)
+library(plm)
+library(pls)
+library(car)
+
+# Import data
+Sumatra7 <- read_excel(
+  "D:/Publikasi Ilmiah 2026/Sumatranomics 7/Data Sumatronomics 7.xlsx",
+  sheet = "Data Penyusun MPI"
+)
+
+# Cek data
+head(Sumatra7)
+str(Sumatra7)
+
+# Urutkan data
+data_baru <- Sumatra7 %>%
+  arrange(Provinsi, Tahun)
+
+# Cek struktur
+dim(data_baru)
+unique(data_baru$Provinsi)
+unique(data_baru$Tahun)
+```
+
+# Efisiensi Sektor Primer
+```{r}
+# ============================================================
+# SEKTOR PRIMER
+# ============================================================
+
+primer <- data_baru %>%
+  select(
+    Provinsi,
+    Tahun,
+    PMTB,
+    Tenker_Pertanian,
+    GDP_Sektor_Pertanian
+  ) %>%
+  arrange(Provinsi, Tahun)
+
+head(primer)
+
+# ============================================================
+# DEA VRS OUTPUT-ORIENTED PRIMER
+# ============================================================
+
+dea_primer <- make_deadata(
+  primer,
+  inputs = c("PMTB", "Tenker_Pertanian"),
+  outputs = "GDP_Sektor_Pertanian"
+)
+
+model_primer <- model_basic(
+  dea_primer,
+  orientation = "oo",
+  rts = "vrs"
+)
+
+summary(model_primer)
+
+eff_primer <- efficiencies(model_primer)
+
+eff_primer
+
+# ============================================================
+# DEA PRIMER PER TAHUN
+# ============================================================
+
+hitung_dea_primer <- function(df) {
+
+  dea_data <- make_deadata(
+    df,
+    inputs = c("PMTB", "Tenker_Pertanian"),
+    outputs = "GDP_Sektor_Pertanian"
+  )
+
+  model <- model_basic(
+    dea_data,
+    orientation = "oo",
+    rts = "vrs"
+  )
+
+  data.frame(
+    Provinsi = df$Provinsi,
+    Tahun = df$Tahun,
+    Output_Expansion = as.numeric(
+      efficiencies(model)
+    )
+  )
+}
+
+hasil_dea_primer <- primer %>%
+  group_split(Tahun) %>%
+  lapply(hitung_dea_primer) %>%
+  bind_rows() %>%
+  arrange(Provinsi, Tahun)
+
+head(hasil_dea_primer)
+
+hasil_dea_primer %>%
+  group_by(Tahun) %>%
+  summarise(
+    min_eff = min(Output_Expansion),
+    mean_eff = mean(Output_Expansion),
+    max_eff = max(Output_Expansion),
+    jumlah_efisien =
+      sum(abs(Output_Expansion - 1) < 1e-8)
+  )
+
+# ============================================================
+# OUTPUT POTENTIAL PRIMER
+# ============================================================
+
+hasil_dea_primer <- hasil_dea_primer %>%
+  left_join(
+    primer %>%
+      select(
+        Provinsi,
+        Tahun,
+        GDP_Sektor_Pertanian
+      ),
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  mutate(
+    Target_PDRB_Pertanian =
+      Output_Expansion * GDP_Sektor_Pertanian,
+
+    Potensi_Peningkatan =
+      (Output_Expansion - 1) * 100
+  )
+
+head(hasil_dea_primer)
+
+
+```
+
+# Produktivitas sektor Primer
+```{r}
+# ============================================================
+# MALMQUIST PRIMER
+# ============================================================
+
+malm_primer <- make_malmquist(
+  primer,
+  percol = 2,
+  arrangement = "vertical",
+  inputs = c(3, 4),
+  outputs = 5
+)
+
+mpi_primer <- malmquist_index(
+  malm_primer,
+  orientation = "oo",
+  rts = "vrs",
+  type1 = "cont"
+)
+
+summary(mpi_primer)
+
+
+# ============================================================
+# KOMPONEN MALMQUIST
+# ============================================================
+
+MI   <- mpi_primer$mi
+TECH <- mpi_primer$tc
+PECH <- mpi_primer$pech
+SECH <- mpi_primer$sech
+
+EFFCH <- PECH * SECH
+
+TFPCH <- EFFCH * TECH
+
+# Validasi
+max(abs(MI - TFPCH))
+
+# ============================================================
+# DATASET MPI PRIMER
+# ============================================================
+
+hasil_mpi_primer <- expand.grid(
+  Tahun = as.numeric(rownames(MI)),
+  Provinsi = colnames(MI)
+) %>%
+  arrange(Provinsi, Tahun) %>%
+  mutate(
+    PECH = as.vector(t(PECH)),
+    SECH = as.vector(t(SECH)),
+    EFFCH = PECH * SECH,
+    TECHCH = as.vector(t(TECH)),
+    TFPCH = as.vector(t(MI))
+  )
+
+head(hasil_mpi_primer)
+
+# ============================================================
+# MASTER DATA PRIMER
+# ============================================================
+
+dea_primer_final <- hasil_dea_primer %>%
+  select(
+    Provinsi,
+    Tahun,
+    Output_Expansion,
+    GDP_Sektor_Pertanian,
+    Target_PDRB_Pertanian,
+    Potensi_Peningkatan
+  )
+
+data_primer_final <- dea_primer_final %>%
+  left_join(
+    hasil_mpi_primer,
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  arrange(Provinsi, Tahun)
+
+head(data_primer_final)
+
+```
+
+#Efisiensi Sektor Sekunder
+```{r}
+# ============================================================
+# SEKTOR SEKUNDER
+# ============================================================
+
+sekunder <- data_baru %>%
+  select(
+    Provinsi,
+    Tahun,
+    PMTB,
+    Tenker_Industri,
+    GDP_Sektor_Industri
+  ) %>%
+  arrange(Provinsi, Tahun)
+
+# ============================================================
+# DEA SEKUNDER
+# ============================================================
+
+hitung_dea_sekunder <- function(df) {
+
+  dea_data <- make_deadata(
+    df,
+    inputs = c("PMTB", "Tenker_Industri"),
+    outputs = "GDP_Sektor_Industri"
+  )
+
+  model <- model_basic(
+    dea_data,
+    orientation = "oo",
+    rts = "vrs"
+  )
+
+  data.frame(
+    Provinsi = df$Provinsi,
+    Tahun = df$Tahun,
+    Output_Expansion =
+      as.numeric(efficiencies(model))
+  )
+}
+
+hasil_dea_sekunder <- sekunder %>%
+  group_split(Tahun) %>%
+  lapply(hitung_dea_sekunder) %>%
+  bind_rows() %>%
+  arrange(Provinsi, Tahun)
+
+hasil_dea_sekunder <- hasil_dea_sekunder %>%
+  left_join(
+    sekunder %>%
+      select(
+        Provinsi,
+        Tahun,
+        GDP_Sektor_Industri
+      ),
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  mutate(
+    Target_PDRB_Industri =
+      Output_Expansion * GDP_Sektor_Industri,
+
+    Potensi_Peningkatan =
+      (Output_Expansion - 1) * 100
+  )
+```
+
+#Produktivitas sekunder
+```{r}
+# ============================================================
+# MALMQUIST SEKUNDER
+# ============================================================
+
+malm_sekunder <- make_malmquist(
+  sekunder,
+  percol = 2,
+  arrangement = "vertical",
+  inputs = c(3, 4),
+  outputs = 5
+)
+
+mpi_sekunder <- malmquist_index(
+  malm_sekunder,
+  orientation = "oo",
+  rts = "vrs",
+  type1 = "cont"
+)
+
+MI   <- mpi_sekunder$mi
+TECH <- mpi_sekunder$tc
+PECH <- mpi_sekunder$pech
+SECH <- mpi_sekunder$sech
+
+EFFCH <- PECH * SECH
+TFPCH <- EFFCH * TECH
+
+# Validasi
+max(abs(MI - (EFFCH * TECH)))
+
+hasil_mpi_sekunder <- expand.grid(
+  Tahun = as.numeric(rownames(MI)),
+  Provinsi = colnames(MI)
+) %>%
+  arrange(Provinsi, Tahun) %>%
+  mutate(
+    PECH = as.vector(t(PECH)),
+    SECH = as.vector(t(SECH)),
+    EFFCH = PECH * SECH,
+    TECHCH = as.vector(t(TECH)),
+    TFPCH = as.vector(t(MI))
+  )
+
+data_sekunder_final <- hasil_dea_sekunder %>%
+  select(
+    Provinsi,
+    Tahun,
+    Output_Expansion,
+    GDP_Sektor_Industri,
+    Target_PDRB_Industri,
+    Potensi_Peningkatan
+  ) %>%
+  left_join(
+    hasil_mpi_sekunder,
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  arrange(Provinsi, Tahun)
+```
+
+
+#Efisiensi Tersier
+```{r}
+# ============================================================
+# SEKTOR TERSIER
+# ============================================================
+
+tersier <- data_baru %>%
+  select(
+    Provinsi,
+    Tahun,
+    PMTB,
+    Tenker_Jasa,
+    GDP_Sektor_Jasa
+  ) %>%
+  arrange(Provinsi, Tahun)
+
+# ============================================================
+# DEA TERSIER
+# ============================================================
+
+hitung_dea_tersier <- function(df) {
+
+  dea_data <- make_deadata(
+    df,
+    inputs = c("PMTB", "Tenker_Jasa"),
+    outputs = "GDP_Sektor_Jasa"
+  )
+
+  model <- model_basic(
+    dea_data,
+    orientation = "oo",
+    rts = "vrs"
+  )
+
+  data.frame(
+    Provinsi = df$Provinsi,
+    Tahun = df$Tahun,
+    Output_Expansion =
+      as.numeric(efficiencies(model))
+  )
+}
+
+# BAGIAN YANG HILANG PADA SYNTAX LAMA
+hasil_dea_tersier <- tersier %>%
+  group_split(Tahun) %>%
+  lapply(hitung_dea_tersier) %>%
+  bind_rows() %>%
+  arrange(Provinsi, Tahun)
+
+hasil_dea_tersier <- hasil_dea_tersier %>%
+  left_join(
+    tersier %>%
+      select(
+        Provinsi,
+        Tahun,
+        GDP_Sektor_Jasa
+      ),
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  mutate(
+    Target_PDRB_Jasa =
+      Output_Expansion * GDP_Sektor_Jasa,
+
+    Potensi_Peningkatan =
+      (Output_Expansion - 1) * 100
+  )
+```
+
+#Produktivitas Sektor Tersier
+```{r}
+# ============================================================
+# MALMQUIST TERSIER
+# ============================================================
+
+malm_tersier <- make_malmquist(
+  tersier,
+  percol = 2,
+  arrangement = "vertical",
+  inputs = c(3, 4),
+  outputs = 5
+)
+
+mpi_tersier <- malmquist_index(
+  malm_tersier,
+  orientation = "oo",
+  rts = "vrs",
+  type1 = "cont"
+)
+
+MI   <- mpi_tersier$mi
+TECH <- mpi_tersier$tc
+PECH <- mpi_tersier$pech
+SECH <- mpi_tersier$sech
+
+EFFCH <- PECH * SECH
+TFPCH <- EFFCH * TECH
+
+# Validasi
+max(abs(MI - (EFFCH * TECH)))
+
+hasil_mpi_tersier <- expand.grid(
+  Tahun = as.numeric(rownames(MI)),
+  Provinsi = colnames(MI)
+) %>%
+  arrange(Provinsi, Tahun) %>%
+  mutate(
+    PECH = as.vector(t(PECH)),
+    SECH = as.vector(t(SECH)),
+    EFFCH = PECH * SECH,
+    TECHCH = as.vector(t(TECH)),
+    TFPCH = as.vector(t(MI))
+  )
+
+data_tersier_final <- hasil_dea_tersier %>%
+  select(
+    Provinsi,
+    Tahun,
+    Output_Expansion,
+    GDP_Sektor_Jasa,
+    Target_PDRB_Jasa,
+    Potensi_Peningkatan
+  ) %>%
+  left_join(
+    hasil_mpi_tersier,
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  arrange(Provinsi, Tahun)
+```
+
+#Master Panel TFP
+```{r}
+# ============================================================
+# MASTER TFP 3 SEKTOR
+# ============================================================
+
+tfp_primer <- data_primer_final %>%
+  select(
+    Provinsi,
+    Tahun,
+    TFPCH_Primer = TFPCH
+  )
+
+tfp_sekunder <- data_sekunder_final %>%
+  select(
+    Provinsi,
+    Tahun,
+    TFPCH_Sekunder = TFPCH
+  )
+
+tfp_tersier <- data_tersier_final %>%
+  select(
+    Provinsi,
+    Tahun,
+    TFPCH_Tersier = TFPCH
+  )
+
+tfp_3sektor <- tfp_primer %>%
+  full_join(
+    tfp_sekunder,
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  full_join(
+    tfp_tersier,
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  arrange(Provinsi, Tahun)
+
+head(tfp_3sektor)
+```
+
+#Persiapan data visualisasi
+```{r}
+# ============================================================
+# 11. DATA VISUALISASI
+# ============================================================
+
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(ggrepel)
+library(scales)
+
+# Tambahkan label sektor
+viz_primer <- data_primer_final %>%
+  mutate(Sektor = "Pertanian")
+
+viz_sekunder <- data_sekunder_final %>%
+  mutate(Sektor = "Industri")
+
+viz_tersier <- data_tersier_final %>%
+  mutate(Sektor = "Jasa")
+
+data_viz <- bind_rows(
+  viz_primer,
+  viz_sekunder,
+  viz_tersier
+)
+
+# Cek
+glimpse(data_viz)
+```
+#Heatmap Productivity Gap
+```{r}
+# ============================================================
+# 12. PRODUCTIVITY GAP
+# ============================================================
+
+gap_viz <- data_viz %>%
+  group_by(Provinsi, Sektor) %>%
+  summarise(
+    Productivity_Gap =
+      mean(Potensi_Peningkatan, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+gap_viz
+
+# Heatmap
+ggplot(
+  gap_viz,
+  aes(
+    x = Sektor,
+    y = reorder(Provinsi, Productivity_Gap),
+    fill = Productivity_Gap
+  )
+) +
+  geom_tile(
+    color = "white",
+    linewidth = 0.5
+  ) +
+  geom_text(
+    aes(
+      label = sprintf("%.2f%%", Productivity_Gap)
+    ),
+    size = 3.5
+  ) +
+  scale_fill_gradient(
+    low = "white",
+    high = "steelblue",
+    name = "Productivity Gap"
+  ) +
+  labs(
+    title = "Productivity Gap Menurut Provinsi dan Sektor",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    legend.position = "right",
+    panel.grid = element_blank(),
+    plot.title = element_text(
+      face = "bold",
+      hjust = 0.5
+    )
+  )
+```
+
+#Bubble Plot: Skala Ekonomi × Efisiensi × Productivity Gap
+```{r}
+# ============================================================
+# 13. BUBBLE PLOT
+# ============================================================
+
+bubble_data <- data_viz %>%
+  group_by(Provinsi, Sektor) %>%
+  summarise(
+    GDP = mean(
+      c(
+        GDP_Sektor_Pertanian,
+        GDP_Sektor_Industri,
+        GDP_Sektor_Jasa
+      ),
+      na.rm = TRUE
+    ),
+    Efficiency = mean(
+      Output_Expansion,
+      na.rm = TRUE
+    ),
+    Productivity_Gap = mean(
+      Potensi_Peningkatan,
+      na.rm = TRUE
+    ),
+    TFPCH = mean(
+      TFPCH,
+      na.rm = TRUE
+    ),
+    .groups = "drop"
+  )
+
+bubble_data <- bind_rows(
+
+  data_primer_final %>%
+    transmute(
+      Provinsi,
+      Tahun,
+      Sektor = "Pertanian",
+      GDP = GDP_Sektor_Pertanian,
+      Efficiency = Output_Expansion,
+      Productivity_Gap = Potensi_Peningkatan,
+      TFPCH
+    ),
+
+  data_sekunder_final %>%
+    transmute(
+      Provinsi,
+      Tahun,
+      Sektor = "Industri",
+      GDP = GDP_Sektor_Industri,
+      Efficiency = Output_Expansion,
+      Productivity_Gap = Potensi_Peningkatan,
+      TFPCH
+    ),
+
+  data_tersier_final %>%
+    transmute(
+      Provinsi,
+      Tahun,
+      Sektor = "Jasa",
+      GDP = GDP_Sektor_Jasa,
+      Efficiency = Output_Expansion,
+      Productivity_Gap = Potensi_Peningkatan,
+      TFPCH
+    )
+) %>%
+  group_by(Provinsi, Sektor) %>%
+  summarise(
+    GDP = mean(GDP, na.rm = TRUE),
+    Efficiency = mean(Efficiency, na.rm = TRUE),
+    Productivity_Gap =
+      mean(Productivity_Gap, na.rm = TRUE),
+    TFPCH = mean(TFPCH, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+ggplot(
+  bubble_data,
+  aes(
+    x = GDP,
+    y = Efficiency,
+    size = Productivity_Gap,
+    label = Provinsi
+  )
+) +
+  geom_point(alpha = 0.7) +
+  geom_text_repel(
+    size = 3,
+    max.overlaps = Inf
+  ) +
+  facet_wrap(~ Sektor) +
+  geom_hline(
+    yintercept = 1,
+    linetype = "dashed"
+  ) +
+  scale_size_continuous(
+    name = "Productivity Gap (%)"
+  ) +
+  labs(
+    title =
+      "Skala Ekonomi, Efisiensi, dan Productivity Gap",
+    x = "Rata-rata PDRB Sektoral",
+    y = "Efisiensi DEA"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    legend.position = "right",
+    plot.title = element_text(
+      face = "bold",
+      hjust = 0.5
+    )
+  )
+```
+
+#Heatmap Lima Komponen Malmquist
+```{r}
+# ============================================================
+# 14. HEATMAP MALMQUIST
+# ============================================================
+
+malm_viz <- bind_rows(
+
+  data_primer_final %>%
+    select(
+      Provinsi,
+      Tahun,
+      PECH,
+      SECH,
+      EFFCH,
+      TECHCH,
+      TFPCH
+    ) %>%
+    mutate(Sektor = "Pertanian"),
+
+  data_sekunder_final %>%
+    select(
+      Provinsi,
+      Tahun,
+      PECH,
+      SECH,
+      EFFCH,
+      TECHCH,
+      TFPCH
+    ) %>%
+    mutate(Sektor = "Industri"),
+
+  data_tersier_final %>%
+    select(
+      Provinsi,
+      Tahun,
+      PECH,
+      SECH,
+      EFFCH,
+      TECHCH,
+      TFPCH
+    ) %>%
+    mutate(Sektor = "Jasa")
+)
+
+malm_avg <- malm_viz %>%
+  group_by(Provinsi, Sektor) %>%
+  summarise(
+    across(
+      c(PECH, SECH, EFFCH, TECHCH, TFPCH),
+      ~ mean(.x, na.rm = TRUE)
+    ),
+    .groups = "drop"
+  )
+
+malm_long <- malm_avg %>%
+  pivot_longer(
+    cols = c(
+      EFFCH,
+      TECHCH,
+      PECH,
+      SECH,
+      TFPCH
+    ),
+    names_to = "Komponen",
+    values_to = "Indeks"
+  )
+
+ggplot(
+  malm_long,
+  aes(
+    x = Komponen,
+    y = Provinsi,
+    fill = Indeks
+  )
+) +
+  geom_tile(
+    color = "white",
+    linewidth = 0.5
+  ) +
+  geom_text(
+    aes(
+      label = sprintf("%.3f", Indeks)
+    ),
+    size = 3
+  ) +
+  facet_wrap(~ Sektor, ncol = 3) +
+  geom_hline(
+    yintercept = seq(
+      0.5,
+      length(unique(malm_long$Provinsi)) - 0.5,
+      1
+    ),
+    color = "white",
+    linewidth = 0.2
+  ) +
+  scale_fill_gradient2(
+    midpoint = 1,
+    name = "Indeks"
+  ) +
+  labs(
+    title =
+      "Dinamika dan Sumber Perubahan Produktivitas",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    legend.position = "right",
+    panel.grid = element_blank(),
+    strip.text = element_text(
+      face = "bold"
+    ),
+    plot.title = element_text(
+      face = "bold",
+      hjust = 0.5
+    )
+  )
+```
+
+#Spider/Radar Perkembangan Produktivitas
+```{r}
+# ============================================================
+# 15. SPIDER / RADAR
+# ============================================================
+
+radar_data <- malm_avg %>%
+  group_by(Sektor) %>%
+  summarise(
+    EFFCH = mean(EFFCH, na.rm = TRUE),
+    TECHCH = mean(TECHCH, na.rm = TRUE),
+    PECH = mean(PECH, na.rm = TRUE),
+    SECH = mean(SECH, na.rm = TRUE),
+    TFPCH = mean(TFPCH, na.rm = TRUE)
+  )
+
+radar_data
+
+library(fmsb)
+library(tibble)
+
+radar_matrix <- radar_data %>%
+  column_to_rownames("Sektor")
+
+radar_matrix <- rbind(
+  Max = rep(max(radar_matrix) + 0.02, 5),
+  Min = rep(min(radar_matrix) - 0.02, 5),
+  radar_matrix
+)
+
+radarchart(
+  radar_matrix,
+  axistype = 1,
+  pcol = 1:3,
+  plwd = 3,
+  plty = 1,
+  cglty = 1,
+  axislabcol = "black",
+  vlcex = 0.9,
+  title =
+    "Profil Perubahan Produktivitas Menurut Sektor"
+)
+
+legend(
+  "right",
+  legend = rownames(radar_data),
+  lty = 1,
+  lwd = 3,
+  bty = "n"
+)
+
+#Visualisasi 2
+# ============================================================
+# 15. SPIDER / RADAR PERKEMBANGAN PRODUKTIVITAS
+# ============================================================
+
+library(fmsb)
+
+radar_data <- radar_data %>%
+  tibble::column_to_rownames("Sektor")
+
+# Batas radar
+radar_matrix <- rbind(
+  Max = rep(max(radar_data) + 0.02, 5),
+  Min = rep(min(radar_data) - 0.02, 5),
+  radar_data
+)
+
+# Nama sektor
+sektor_nama <- rownames(radar_data)
+
+# Warna sektor
+warna_sektor <- c(
+  "Pertanian" = "#1b9e77",
+  "Industri"  = "#d95f02",
+  "Jasa"      = "#7570b3"
+)
+
+# ============================================================
+# RADAR CHART
+# ============================================================
+
+radarchart(
+  radar_matrix,
+  axistype = 1,
+
+  # garis dan area masing-masing sektor
+  pcol = warna_sektor[sektor_nama],
+  pfcol = grDevices::adjustcolor(
+    warna_sektor[sektor_nama],
+    alpha.f = 0.20
+  ),
+
+  plwd = 3,
+  plty = 1,
+
+  # grid
+  cglcol = "grey70",
+  cglty = 1,
+  cglwd = 0.8,
+
+  # angka skala
+  axislabcol = "black",
+  caxislabels = round(
+    seq(
+      min(radar_matrix),
+      max(radar_matrix),
+      length.out = 5
+    ),
+    2
+  ),
+
+  # nama indikator
+  vlcex = 0.9,
+
+  title =
+    "Profil Perubahan Produktivitas Menurut Sektor"
+)
+
+# ============================================================
+# LEGENDA
+# ============================================================
+
+legend(
+  "right",
+  legend = sektor_nama,
+  col = warna_sektor[sektor_nama],
+  lty = 1,
+  lwd = 3,
+  pch = 16,
+  bty = "n",
+  title = "Sektor",
+  cex = 0.9
+)
+```
+#Tabel ringkasan DEA + Malmquist
+```{r}
+# ============================================================
+# 16. SUMMARY PROVINSI × SEKTOR
+# ============================================================
+
+summary_provinsi <- bind_rows(
+
+  data_primer_final %>%
+    group_by(Provinsi) %>%
+    summarise(
+      Sektor = "Pertanian",
+      Efficiency =
+        mean(Output_Expansion, na.rm = TRUE),
+      Productivity_Gap =
+        mean(Potensi_Peningkatan, na.rm = TRUE),
+      EFFCH = mean(EFFCH, na.rm = TRUE),
+      TECHCH = mean(TECHCH, na.rm = TRUE),
+      PECH = mean(PECH, na.rm = TRUE),
+      SECH = mean(SECH, na.rm = TRUE),
+      TFPCH = mean(TFPCH, na.rm = TRUE)
+    ),
+
+  data_sekunder_final %>%
+    group_by(Provinsi) %>%
+    summarise(
+      Sektor = "Industri",
+      Efficiency =
+        mean(Output_Expansion, na.rm = TRUE),
+      Productivity_Gap =
+        mean(Potensi_Peningkatan, na.rm = TRUE),
+      EFFCH = mean(EFFCH, na.rm = TRUE),
+      TECHCH = mean(TECHCH, na.rm = TRUE),
+      PECH = mean(PECH, na.rm = TRUE),
+      SECH = mean(SECH, na.rm = TRUE),
+      TFPCH = mean(TFPCH, na.rm = TRUE)
+    ),
+
+  data_tersier_final %>%
+    group_by(Provinsi) %>%
+    summarise(
+      Sektor = "Jasa",
+      Efficiency =
+        mean(Output_Expansion, na.rm = TRUE),
+      Productivity_Gap =
+        mean(Potensi_Peningkatan, na.rm = TRUE),
+      EFFCH = mean(EFFCH, na.rm = TRUE),
+      TECHCH = mean(TECHCH, na.rm = TRUE),
+      PECH = mean(PECH, na.rm = TRUE),
+      SECH = mean(SECH, na.rm = TRUE),
+      TFPCH = mean(TFPCH, na.rm = TRUE)
+    )
+)
+
+summary_provinsi
+```
+
+#MASTER DATA UNTUK PRODUCTIVITY LEVERS
+```{r}
+
+```
+#PLS SEKTOR PRIMER — PERTANIAN
+```{r}
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(pls)
+library(openxlsx)
+library(ggplot2)
+data_X <- read_excel("D:/Publikasi Ilmiah 2026/Sumatranomics 7/Data Sumatronomics 7.xlsx", sheet = "Data Bab IV")
+```
+
+#Membentuk Transformasi Log dan Lag
+```{r}
+# ============================================================
+# 18. TRANSFORMASI DAN LAG PRODUCTIVITY LEVERS
+# ============================================================
+
+data_X_lag <- data_X %>%
+  arrange(Provinsi, Tahun) %>%
+  group_by(Provinsi) %>%
+  mutate(
+
+    # --------------------------------------------------------
+    # TRANSFORMASI LOG
+    # --------------------------------------------------------
+
+    ln_Investasi =
+      log(Investasi),
+
+    ln_Kredit_UMKM =
+      log(Kredit_UMKM),
+
+    ln_Fintech =
+      log(Fintech),
+
+    # --------------------------------------------------------
+    # LAG t-1
+    # --------------------------------------------------------
+
+    ln_Investasi_lag =
+      lag(ln_Investasi),
+
+    ln_Kredit_UMKM_lag =
+      lag(ln_Kredit_UMKM),
+
+    IPM_lag =
+      lag(IPM),
+
+    Indeks_Masyarakat_Digital_lag =
+      lag(Indeks_Masyarakat_Digital),
+
+    IKFD_lag =
+      lag(IKFD),
+
+    ln_Fintech_lag =
+      lag(ln_Fintech)
+
+  ) %>%
+  ungroup()
+
+#Cek hasil Lag
+data_X_lag %>%
+  select(
+    Provinsi,
+    Tahun,
+
+    Investasi,
+    ln_Investasi,
+    ln_Investasi_lag,
+
+    Kredit_UMKM,
+    ln_Kredit_UMKM,
+    ln_Kredit_UMKM_lag,
+
+    IPM,
+    IPM_lag,
+
+    Indeks_Masyarakat_Digital,
+    Indeks_Masyarakat_Digital_lag,
+
+    IKFD,
+    IKFD_lag,
+
+    Fintech,
+    ln_Fintech,
+    ln_Fintech_lag
+  ) %>%
+  head(20)
+```
+
+#Ambil TFPCH dari hasil Malmquist
+```{r}
+# ============================================================
+# 19. TFPCH HASIL MALMQUIST
+# ============================================================
+
+tfp_primer <- data_primer_final %>%
+  select(
+    Provinsi,
+    Tahun,
+    TFPCH_Primer = TFPCH
+  )
+
+tfp_sekunder <- data_sekunder_final %>%
+  select(
+    Provinsi,
+    Tahun,
+    TFPCH_Sekunder = TFPCH
+  )
+
+tfp_tersier <- data_tersier_final %>%
+  select(
+    Provinsi,
+    Tahun,
+    TFPCH_Tersier = TFPCH
+  )
+
+#gabungkan
+# ============================================================
+# MASTER TFPCH
+# ============================================================
+
+tfp_master <- tfp_primer %>%
+  full_join(
+    tfp_sekunder,
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  full_join(
+    tfp_tersier,
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  arrange(Provinsi, Tahun)
+
+head(tfp_master)
+
+#Gabungkan Dataset X dengan TFPCH
+# ============================================================
+# 20. MASTER PANEL PRODUCTIVITY LEVERS
+# ============================================================
+
+panel_transform <- data_X_lag %>%
+  left_join(
+    tfp_master,
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  arrange(Provinsi, Tahun)
+
+dim(panel_transform)
+names(panel_transform)
+```
+#Bentuk Dataset PLS Final
+```{r}
+# ============================================================
+# 21. DATA FINAL PLS-R
+# ============================================================
+
+data_pls <- panel_transform %>%
+  select(
+    Provinsi,
+    Tahun,
+
+    # ========================================================
+    # Y : PRODUKTIVITAS
+    # ========================================================
+
+    TFPCH_Primer,
+    TFPCH_Sekunder,
+    TFPCH_Tersier,
+
+    # ========================================================
+    # X : PRODUCTIVITY LEVERS (t-1)
+    # ========================================================
+
+    ln_Investasi_lag,
+    ln_Kredit_UMKM_lag,
+    IPM_lag,
+    Indeks_Masyarakat_Digital_lag,
+    IKFD_lag,
+    ln_Fintech_lag
+  )
+
+dim(data_pls)
+head(data_pls)
+
+
+# ============================================================
+# 22. DATA ANALISIS PLS
+# ============================================================
+
+data_pls_complete <- data_pls %>%
+  drop_na(
+    TFPCH_Primer,
+    TFPCH_Sekunder,
+    TFPCH_Tersier,
+    ln_Investasi_lag,
+    ln_Kredit_UMKM_lag,
+    IPM_lag,
+    Indeks_Masyarakat_Digital_lag,
+    IKFD_lag,
+    ln_Fintech_lag
+  )
+
+dim(data_pls_complete)
+```
+
+#PLS-R Primer
+```{r}
+# ============================================================
+# 23. PLS-R SEKTOR PRIMER
+# ============================================================
+
+pls_primer <- plsr(
+  TFPCH_Primer ~
+    ln_Investasi_lag +
+    ln_Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    ln_Fintech_lag,
+
+  data = data_pls_complete,
+
+  scale = TRUE,
+
+  validation = "LOO"
+)
+
+# Ringkasan model
+summary(pls_primer)
+
+# Proporsi explained variance
+explvar(pls_primer)
+
+# Validasi RMSEP
+validationplot(
+  pls_primer,
+  val.type = "RMSEP"
+)
+
+# ============================================================
+# R2 MODEL PRIMER
+# ============================================================
+
+R2(
+  pls_primer,
+  estimate = "train",
+  intercept = TRUE
+)
+
+# ============================================================
+# MODEL FINAL PRIMER
+# ============================================================
+
+pls_primer_final <- plsr(
+  TFPCH_Primer ~
+    ln_Investasi_lag +
+    ln_Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    ln_Fintech_lag,
+
+  data = data_pls_complete,
+
+  scale = TRUE,
+
+  ncomp = 2
+)
+
+summary(pls_primer_final)
+
+R2(
+  pls_primer_final,
+  estimate = "train",
+  intercept = TRUE
+)
+```
+
+#PLS-R Sektor Sekunder
+```{r}
+# ============================================================
+# 24. PLS-R SEKTOR SEKUNDER
+# ============================================================
+
+pls_sekunder <- plsr(
+  TFPCH_Sekunder ~
+    ln_Investasi_lag +
+    ln_Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    ln_Fintech_lag,
+
+  data = data_pls_complete,
+
+  scale = TRUE,
+
+  validation = "LOO"
+)
+
+summary(pls_sekunder)
+
+explvar(pls_sekunder)
+
+validationplot(
+  pls_sekunder,
+  val.type = "RMSEP"
+)
+
+R2(
+  pls_sekunder,
+  estimate = "train",
+  intercept = TRUE
+)
+
+# ============================================================
+# MODEL FINAL SEKUNDER
+# ============================================================
+
+pls_sekunder_final <- plsr(
+  TFPCH_Sekunder ~
+    ln_Investasi_lag +
+    ln_Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    ln_Fintech_lag,
+
+  data = data_pls_complete,
+
+  scale = TRUE,
+
+  ncomp = 2
+)
+
+summary(pls_sekunder_final)
+
+R2(
+  pls_sekunder_final,
+  estimate = "train",
+  intercept = TRUE
+)
+```
+#PLS-R Sektor Tersier
+```{r}
+# ============================================================
+# 25. PLS-R SEKTOR TERSIER
+# ============================================================
+
+pls_tersier <- plsr(
+  TFPCH_Tersier ~
+    ln_Investasi_lag +
+    ln_Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    ln_Fintech_lag,
+
+  data = data_pls_complete,
+
+  scale = TRUE,
+
+  validation = "LOO"
+)
+
+summary(pls_tersier)
+
+explvar(pls_tersier)
+
+validationplot(
+  pls_tersier,
+  val.type = "RMSEP"
+)
+
+R2(
+  pls_tersier,
+  estimate = "train",
+  intercept = TRUE
+)
+
+# ============================================================
+# MODEL FINAL TERSIER
+# ============================================================
+
+pls_tersier_final <- plsr(
+  TFPCH_Tersier ~
+    ln_Investasi_lag +
+    ln_Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    ln_Fintech_lag,
+
+  data = data_pls_complete,
+
+  scale = TRUE,
+
+  ncomp = 2
+)
+
+summary(pls_tersier_final)
+
+R2(
+  pls_tersier_final,
+  estimate = "train",
+  intercept = TRUE
+)
+```
+
+```{r}
+summary(pls_primer)
+explvar(pls_primer)
+R2(pls_primer_final, estimate = "train", intercept = TRUE)
+
+summary(pls_sekunder)
+explvar(pls_sekunder)
+R2(pls_sekunder_final, estimate = "train", intercept = TRUE)
+
+summary(pls_tersier)
+explvar(pls_tersier)
+R2(pls_tersier_final, estimate = "train", intercept = TRUE)
+```
+#Fungsi VIP
+```{r}
+# ============================================================
+# 26. FUNGSI VIP
+# ============================================================
+
+VIP <- function(model, ncomp) {
+
+  # Bobot X
+  W <- model$loading.weights[
+    , 1:ncomp,
+    drop = FALSE
+  ]
+
+  # Scores
+  T <- model$scores[
+    , 1:ncomp,
+    drop = FALSE
+  ]
+
+  # Loading Y
+  Q <- model$Yloadings[
+    , 1:ncomp,
+    drop = FALSE
+  ]
+
+  # Sum of Squares Y
+  SSY <- colSums(T^2) *
+    as.numeric(Q)^2
+
+  # VIP
+  VIP <- sqrt(
+    nrow(W) *
+      rowSums(
+        sweep(
+          W^2,
+          2,
+          SSY,
+          "*"
+        )
+      ) /
+      sum(SSY)
+  )
+
+  names(VIP) <- rownames(W)
+
+  return(VIP)
+}
+```
+
+
+#VIP dan Koefisien Primer
+```{r}
+# ============================================================
+# VIP PRIMER
+# ============================================================
+
+vip_primer <- VIP(
+  pls_primer_final,
+  ncomp = 2
+)
+
+vip_primer_df <- data.frame(
+  Variabel = names(vip_primer),
+  VIP = as.numeric(vip_primer)
+) %>%
+  arrange(desc(VIP))
+
+vip_primer_df
+
+#Koefisien Primer
+# ============================================================
+# KOEFISIEN PRIMER
+# ============================================================
+
+coef_primer <- coef(
+  pls_primer_final,
+  ncomp = 2
+)
+
+coef_primer
+dim(coef_primer)
+
+# ============================================================
+# KOEFISIEN PRIMER
+# ============================================================
+
+coef_primer <- coef(
+  pls_primer_final,
+  ncomp = 2
+)
+
+# Cek struktur
+dim(coef_primer)
+dimnames(coef_primer)
+
+coef_primer_df <- data.frame(
+  Variabel = dimnames(coef_primer)[[1]],
+  Koefisien = as.numeric(coef_primer[, 1, 1])
+)
+
+coef_primer_df
+
+#Gabungkan koeisien dengan VIP
+hasil_primer_pls <- vip_primer_df %>%
+  left_join(
+    coef_primer_df,
+    by = "Variabel"
+  ) %>%
+  mutate(
+    Arah = case_when(
+      Koefisien > 0 ~ "Positif",
+      Koefisien < 0 ~ "Negatif",
+      TRUE ~ "Nol"
+    )
+  ) %>%
+  arrange(desc(VIP))
+
+hasil_primer_pls
+```
+
+#VIP dan Koefisien Sekunder
+```{r}
+# ============================================================
+# 27. VIP SEKUNDER
+# ============================================================
+
+vip_sekunder <- VIP(
+  pls_sekunder_final,
+  ncomp = 2
+)
+
+vip_sekunder_df <- data.frame(
+  Variabel = names(vip_sekunder),
+  VIP = as.numeric(vip_sekunder)
+) %>%
+  arrange(desc(VIP))
+
+vip_sekunder_df
+
+#kalsifikasi
+coef_sekunder <- coef(
+  pls_sekunder_final,
+  ncomp = 2
+)
+
+coef_sekunder_df <- data.frame(
+  Variabel = dimnames(coef_sekunder)[[1]],
+  Koefisien = as.numeric(
+    coef_sekunder[, 1, 1]
+  )
+)
+
+coef_sekunder_df
+
+hasil_sekunder_pls <- vip_sekunder_df %>%
+  left_join(
+    coef_sekunder_df,
+    by = "Variabel"
+  ) %>%
+  mutate(
+    Arah = case_when(
+      Koefisien > 0 ~ "Positif",
+      Koefisien < 0 ~ "Negatif",
+      TRUE ~ "Nol"
+    )
+  ) %>%
+  arrange(desc(VIP))
+
+hasil_sekunder_pls
+```
+
+#VIF dan Koefisien Sektor Tersier
+```{r}
+# ============================================================
+# 28. VIP TERSIER
+# ============================================================
+
+vip_tersier <- VIP(
+  pls_tersier_final,
+  ncomp = 2
+)
+
+vip_tersier_df <- data.frame(
+  Variabel = names(vip_tersier),
+  VIP = as.numeric(vip_tersier)
+) %>%
+  arrange(desc(VIP))
+
+vip_tersier_df
+
+#Klasifikasi
+coef_tersier <- coef(
+  pls_tersier_final,
+  ncomp = 2
+)
+
+coef_tersier_df <- data.frame(
+  Variabel = dimnames(coef_tersier)[[1]],
+  Koefisien = as.numeric(
+    coef_tersier[, 1, 1]
+  )
+)
+
+coef_tersier_df
+
+hasil_tersier_pls <- vip_tersier_df %>%
+  left_join(
+    coef_tersier_df,
+    by = "Variabel"
+  ) %>%
+  mutate(
+    Arah = case_when(
+      Koefisien > 0 ~ "Positif",
+      Koefisien < 0 ~ "Negatif",
+      TRUE ~ "Nol"
+    )
+  ) %>%
+  arrange(desc(VIP))
+
+hasil_tersier_pls
+```
+
+#Tabel Komparatif Productivity Levers
+```{r}
+# ============================================================
+# 29. TABEL KOMPARATIF PRODUCTIVITY LEVERS
+# ============================================================
+
+tabel_komparatif <- hasil_primer_pls %>%
+  select(
+    Variabel,
+    VIP_Primer = VIP,
+    Koef_Primer = Koefisien,
+    Arah_Primer = Arah
+  ) %>%
+  left_join(
+    hasil_sekunder_pls %>%
+      select(
+        Variabel,
+        VIP_Sekunder = VIP,
+        Koef_Sekunder = Koefisien,
+        Arah_Sekunder = Arah
+      ),
+    by = "Variabel"
+  ) %>%
+  left_join(
+    hasil_tersier_pls %>%
+      select(
+        Variabel,
+        VIP_Tersier = VIP,
+        Koef_Tersier = Koefisien,
+        Arah_Tersier = Arah
+      ),
+    by = "Variabel"
+  ) %>%
+  mutate(
+    VIP_Primer = round(VIP_Primer, 3),
+    Koef_Primer = round(Koef_Primer, 4),
+
+    VIP_Sekunder = round(VIP_Sekunder, 3),
+    Koef_Sekunder = round(Koef_Sekunder, 4),
+
+    VIP_Tersier = round(VIP_Tersier, 3),
+    Koef_Tersier = round(Koef_Tersier, 4)
+  )
+
+tabel_komparatif
+```
+
+#Klasifikasi VIP
+```{r}
+# ============================================================
+# KLASIFIKASI IMPORTANCE
+# ============================================================
+
+tabel_komparatif <- tabel_komparatif %>%
+  mutate(
+    Importance_Primer = case_when(
+      VIP_Primer >= 1 ~ "Penting",
+      VIP_Primer >= 0.8 ~ "Sedang",
+      TRUE ~ "Rendah"
+    ),
+
+    Importance_Sekunder = case_when(
+      VIP_Sekunder >= 1 ~ "Penting",
+      VIP_Sekunder >= 0.8 ~ "Sedang",
+      TRUE ~ "Rendah"
+    ),
+
+    Importance_Tersier = case_when(
+      VIP_Tersier >= 1 ~ "Penting",
+      VIP_Tersier >= 0.8 ~ "Sedang",
+      TRUE ~ "Rendah"
+    )
+  )
+
+tabel_komparatif
+
+
+#Versi lebih ringkas untuk paper
+# ============================================================
+# TABEL RINGKAS UNTUK PAPER
+# ============================================================
+
+tabel_paper_levers <- tabel_komparatif %>%
+  select(
+    Variabel,
+
+    VIP_Primer,
+    Koef_Primer,
+    Arah_Primer,
+
+    VIP_Sekunder,
+    Koef_Sekunder,
+    Arah_Sekunder,
+
+    VIP_Tersier,
+    Koef_Tersier,
+    Arah_Tersier
+  )
+
+tabel_paper_levers
+```
+
+#ranking productivity lever
+```{r}
+# ============================================================
+# RANKING PRODUCTIVITY LEVERS
+# ============================================================
+
+ranking_levers <- bind_rows(
+
+  hasil_primer_pls %>%
+    mutate(Sektor = "Pertanian"),
+
+  hasil_sekunder_pls %>%
+    mutate(Sektor = "Industri"),
+
+  hasil_tersier_pls %>%
+    mutate(Sektor = "Jasa")
+
+) %>%
+  group_by(Sektor) %>%
+  arrange(desc(VIP), .by_group = TRUE) %>%
+  mutate(
+    Ranking = row_number()
+  ) %>%
+  ungroup() %>%
+  select(
+    Sektor,
+    Ranking,
+    Variabel,
+    VIP,
+    Koefisien,
+    Arah
+  )
+
+ranking_levers
+
+# ============================================================
+# 29. MASTER PRODUCTIVITY LEVERS
+# ============================================================
+
+hasil_productivity_levers <- bind_rows(
+
+  hasil_primer_pls %>%
+    mutate(Sektor = "Pertanian"),
+
+  hasil_sekunder_pls %>%
+    mutate(Sektor = "Industri"),
+
+  hasil_tersier_pls %>%
+    mutate(Sektor = "Jasa")
+
+) %>%
+  select(
+    Sektor,
+    Variabel,
+    VIP,
+    Koefisien,
+    Arah
+  ) %>%
+  arrange(
+    Sektor,
+    desc(VIP)
+  )
+
+hasil_productivity_levers
+```
+
+#Heatmap Komparatif Productivity Levers
+```{r}
+# ============================================================
+# 30. HEATMAP PRODUCTIVITY LEVERS
+# ============================================================
+
+library(ggplot2)
+library(dplyr)
+
+# Urutan variabel berdasarkan desain penelitian
+urutan_variabel <- c(
+  "ln_Investasi_lag",
+  "ln_Kredit_UMKM_lag",
+  "IPM_lag",
+  "Indeks_Masyarakat_Digital_lag",
+  "IKFD_lag",
+  "ln_Fintech_lag"
+)
+
+heatmap_vip <- hasil_productivity_levers %>%
+  mutate(
+    Variabel = factor(
+      Variabel,
+      levels = rev(urutan_variabel)
+    )
+  )
+
+ggplot(
+  heatmap_vip,
+  aes(
+    x = Sektor,
+    y = Variabel,
+    fill = VIP
+  )
+) +
+
+  geom_tile(
+    color = "white",
+    linewidth = 0.7
+  ) +
+
+  geom_text(
+    aes(
+      label = sprintf("%.2f", VIP)
+    ),
+    size = 4
+  ) +
+
+  geom_hline(
+    yintercept = seq(
+      0.5,
+      length(urutan_variabel) - 0.5,
+      by = 1
+    ),
+    color = "white",
+    linewidth = 0.2
+  ) +
+
+  scale_fill_gradient2(
+    midpoint = 1,
+    name = "VIP"
+  ) +
+
+  scale_y_discrete(
+    labels = c(
+      "Fintech",
+      "IKFD",
+      "Indeks Masyarakat Digital",
+      "IPM",
+      "Kredit UMKM",
+      "Investasi"
+    )
+  ) +
+
+  labs(
+    title = "Productivity Levers Menurut Sektor",
+    subtitle = "Variable Importance in Projection (VIP)",
+    x = NULL,
+    y = NULL
+  ) +
+
+  theme_minimal(base_size = 11) +
+
+  theme(
+    legend.position = "right",
+    panel.grid = element_blank(),
+    plot.title = element_text(
+      face = "bold",
+      hjust = 0.5
+    ),
+    plot.subtitle = element_text(
+      hjust = 0.5
+    ),
+    axis.text.x = element_text(
+      face = "bold"
+    )
+  )
+```
+
+#Heatmap Koefisien
+```{r}
+# ============================================================
+# 30B. HEATMAP KOEFISIEN
+# ============================================================
+
+heatmap_coef <- hasil_productivity_levers %>%
+  mutate(
+    Variabel = factor(
+      Variabel,
+      levels = rev(urutan_variabel)
+    )
+  )
+
+ggplot(
+  heatmap_coef,
+  aes(
+    x = Sektor,
+    y = Variabel,
+    fill = Koefisien
+  )
+) +
+
+  geom_tile(
+    color = "white",
+    linewidth = 0.7
+  ) +
+
+  geom_text(
+    aes(
+      label = sprintf("%.3f", Koefisien)
+    ),
+    size = 3.8
+  ) +
+
+  scale_fill_gradient2(
+    midpoint = 0,
+    name = "Koefisien"
+  ) +
+
+  scale_y_discrete(
+    labels = c(
+      "Fintech",
+      "IKFD",
+      "Indeks Masyarakat Digital",
+      "IPM",
+      "Kredit UMKM",
+      "Investasi"
+    )
+  ) +
+
+  labs(
+    title = "Arah Hubungan Productivity Levers dengan TFPCH",
+    subtitle = "Koefisien PLS-R berdasarkan dua komponen",
+    x = NULL,
+    y = NULL
+  ) +
+
+  theme_minimal(base_size = 11) +
+
+  theme(
+    legend.position = "right",
+    panel.grid = element_blank(),
+    plot.title = element_text(
+      face = "bold",
+      hjust = 0.5
+    ),
+    plot.subtitle = element_text(
+      hjust = 0.5
+    ),
+    axis.text.x = element_text(
+      face = "bold"
+    )
+  )
+```
+
+#Heatmap Final untuk Paper
+```{r}
+# ============================================================
+# 30C. HEATMAP FINAL UNTUK PAPER
+# ============================================================
+
+heatmap_final <- hasil_productivity_levers %>%
+  mutate(
+    Variabel = factor(
+      Variabel,
+      levels = rev(urutan_variabel)
+    ),
+
+    Label = paste0(
+      sprintf("%.2f", VIP),
+      " (",
+      ifelse(
+        Koefisien > 0,
+        "+",
+        ifelse(Koefisien < 0, "-", "0")
+      ),
+      ")"
+    )
+  )
+
+ggplot(
+  heatmap_final,
+  aes(
+    x = Sektor,
+    y = Variabel,
+    fill = VIP
+  )
+) +
+
+  geom_tile(
+    color = "white",
+    linewidth = 0.7
+  ) +
+
+  geom_text(
+    aes(
+      label = Label
+    ),
+    size = 3.7
+  ) +
+
+  scale_fill_gradient2(
+    midpoint = 1,
+    name = "VIP"
+  ) +
+
+  scale_y_discrete(
+    labels = c(
+      "Fintech",
+      "IKFD",
+      "Indeks Masyarakat Digital",
+      "IPM",
+      "Kredit UMKM",
+      "Investasi"
+    )
+  ) +
+
+  labs(
+    title = "Productivity Levers Menurut Sektor",
+    subtitle = "VIP dan arah koefisien PLS-R",
+    x = NULL,
+    y = NULL,
+    caption = "Catatan: angka menunjukkan VIP; (+) positif dan (−) negatif."
+  ) +
+
+  theme_minimal(base_size = 11) +
+
+  theme(
+    legend.position = "right",
+    panel.grid = element_blank(),
+    plot.title = element_text(
+      face = "bold",
+      hjust = 0.5
+    ),
+    plot.subtitle = element_text(
+      hjust = 0.5
+    ),
+    plot.caption = element_text(
+      hjust = 0
+    ),
+    axis.text.x = element_text(
+      face = "bold"
+    )
+  )
+```
+
+#Tabel ranking Productivity Levers
+```{r}
+# ============================================================
+# 32. TABEL FINAL PRODUCTIVITY LEVERS
+# ============================================================
+
+tabel_final_levers <- ranking_levers %>%
+  mutate(
+    VIP = round(VIP, 3),
+    Koefisien = round(Koefisien, 4)
+  )
+
+tabel_final_levers
+
+tabel_final_komparatif <- tabel_final_levers %>%
+  select(
+    Sektor,
+    Variabel,
+    VIP,
+    Koefisien,
+    Arah
+  ) %>%
+  arrange(
+    Sektor,
+    desc(VIP)
+  )
+
+tabel_final_komparatif
+```
+
+#Visualisasi Ranking
+```{r}
+# ============================================================
+# VERSI PALING AMAN: URUTAN PER SEKTOR
+# ============================================================
+
+ranking_levers_plot <- ranking_levers %>%
+  mutate(
+    Variabel_Label = case_when(
+      Variabel == "ln_Investasi_lag" ~ "Investasi (lag)",
+      Variabel == "ln_Kredit_UMKM_lag" ~ "Kredit UMKM (lag)",
+      Variabel == "IPM_lag" ~ "IPM (lag)",
+      Variabel == "Indeks_Masyarakat_Digital_lag" ~
+        "Masyarakat Digital (lag)",
+      Variabel == "IKFD_lag" ~ "IKFD (lag)",
+      Variabel == "ln_Fintech_lag" ~ "Fintech (lag)",
+      TRUE ~ Variabel
+    )
+  ) %>%
+  group_by(Sektor) %>%
+  arrange(desc(VIP), .by_group = TRUE) %>%
+  mutate(
+    Variabel_Ranking = paste0(
+      Ranking,
+      ". ",
+      Variabel_Label
+    )
+  ) %>%
+  ungroup()
+
+ggplot(
+  ranking_levers_plot,
+  aes(
+    x = reorder(Variabel_Ranking, VIP),
+    y = VIP,
+    fill = Sektor
+  )
+) +
+
+  geom_col(
+    width = 0.7
+  ) +
+
+  geom_text(
+    aes(
+      label = sprintf("%.2f", VIP)
+    ),
+    hjust = -0.15,
+    size = 3.5
+  ) +
+
+  geom_hline(
+    yintercept = 1,
+    linetype = "dashed",
+    linewidth = 0.7
+  ) +
+
+  coord_flip() +
+
+  facet_wrap(
+    ~ Sektor,
+    ncol = 1,
+    scales = "free_y"
+  ) +
+
+  scale_fill_manual(
+    values = c(
+      "Pertanian" = "#2E8B57",
+      "Industri" = "#2878B5",
+      "Jasa" = "#E69F00"
+    )
+  ) +
+
+  labs(
+    title = "Ranking Productivity Levers Menurut Sektor",
+    subtitle = "Urutan berdasarkan Variable Importance in Projection (VIP)",
+    x = NULL,
+    y = "VIP",
+    fill = "Sektor",
+    caption = "Catatan: angka menunjukkan VIP; garis putus-putus menunjukkan batas VIP = 1."
+  ) +
+
+  theme_minimal(base_size = 11) +
+
+  theme(
+    legend.position = "right",
+    panel.grid.minor = element_blank(),
+    plot.title = element_text(
+      face = "bold",
+      hjust = 0.5
+    ),
+    plot.subtitle = element_text(
+      hjust = 0.5
+    ),
+    strip.text = element_text(
+      face = "bold"
+    )
+  ) +
+
+  expand_limits(
+    y = max(ranking_levers_plot$VIP) * 1.15
+  )
+```
+

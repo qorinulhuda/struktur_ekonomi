@@ -1,0 +1,1427 @@
+---
+title: "Sumatranomics 7"
+author: "Huda"
+date: "2026-08-25"
+output: html_document
+---
+
+```{r}
+library(readxl)
+Sumatra7 <- read_excel("D:/Publikasi Ilmiah 2026/Sumatranomics 7/Data Sumatronomics 7.xlsx", 
+    sheet = "Data Penyusun MPI")
+head(Sumatra7)
+
+library(dplyr)
+
+data_baru <- Sumatra7 %>%
+  arrange(Provinsi, Tahun)
+
+library(openxlsx)
+#write.xlsx(data_baru, "data_baru.xlsx", rowNames = FALSE)
+```
+
+#Produktivitas sektor primer
+```{r}
+library(dplyr)
+
+primer <- data_baru %>%
+  select(
+    Provinsi,
+    Tahun,
+    PMTB,
+    Tenker_Pertanian,
+    GDP_Sektor_Pertanian
+  ) %>%
+  arrange(Provinsi, Tahun)
+
+head(primer)
+
+# Matriks input
+X_primer <- as.matrix(
+  primer %>%
+    select(PMTB, Tenker_Pertanian)
+)
+
+# Matriks output
+Y_primer <- as.matrix(
+  primer %>%
+    select(GDP_Sektor_Pertanian)
+)
+
+id_primer <- primer %>%
+  select(Provinsi, Tahun)
+
+library(deaR)
+dea_primer <- make_deadata(
+  primer,
+  inputs = c("PMTB", "Tenker_Pertanian"),
+  outputs = "GDP_Sektor_Pertanian"
+)
+
+#DEA VRS Output-Oriented
+model_primer <- model_basic(
+  dea_primer,
+  orientation = "oo",
+  rts = "vrs"
+)
+
+summary(model_primer)
+eff_primer <- efficiencies(model_primer)
+
+eff_primer
+
+
+#DEA pertahun
+library(deaR)
+library(dplyr)
+
+hitung_dea_primer <- function(df) {
+  
+  dea_data <- make_deadata(
+    df,
+    inputs = c("PMTB", "Tenker_Pertanian"),
+    outputs = "GDP_Sektor_Pertanian"
+  )
+  
+  model <- model_basic(
+    dea_data,
+    orientation = "oo",
+    rts = "vrs"
+  )
+  
+  data.frame(
+    Provinsi = df$Provinsi,
+    Tahun = df$Tahun,
+    Efficiency = as.numeric(efficiencies(model))
+  )
+}
+
+hasil_dea_primer <- primer %>%
+  group_split(Tahun) %>%
+  lapply(hitung_dea_primer) %>%
+  bind_rows() %>%
+  arrange(Provinsi, Tahun)
+
+
+hasil_dea_primer %>%
+  group_by(Tahun) %>%
+  summarise(
+    min_eff = min(Efficiency),
+    mean_eff = mean(Efficiency),
+    max_eff = max(Efficiency),
+    jumlah_efisien = sum(abs(Efficiency - 1) < 1e-8)
+  )
+```
+
+#target Sektor primer
+```{r}
+primer_2022 <- primer %>%
+  filter(Tahun == 2022)
+dea_2022 <- make_deadata(
+  primer_2022,
+  inputs = c("PMTB", "Tenker_Pertanian"),
+  outputs = "GDP_Sektor_Pertanian"
+)
+model_2022 <- model_basic(
+  dea_2022,
+  orientation = "oo",
+  rts = "vrs"
+)
+target_2022 <- targets(model_2022)
+
+target_2022
+
+print(target_2022)
+
+#Iterasi target
+hasil_dea_primer <- hasil_dea_primer %>%
+  left_join(
+    primer %>%
+      select(Provinsi, Tahun, GDP_Sektor_Pertanian),
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  mutate(
+    Target_PDRB_Pertanian =
+      Efficiency * GDP_Sektor_Pertanian
+  )
+View(hasil_dea_primer)
+
+#Potensi peningkatan output
+hasil_dea_primer <- hasil_dea_primer %>%
+  mutate(
+    Potensi_Peningkatan =
+      (Efficiency - 1) * 100
+  )
+
+hasil_dea_primer <- hasil_dea_primer %>%
+  rename(Output_Expansion = Efficiency)
+
+#Hasil akhir DEA 
+hasil_dea_primer <- hasil_dea_primer %>%
+  mutate(
+    Potensi_Peningkatan = (Output_Expansion - 1) * 100
+  )
+
+
+```
+
+
+#Malmquist sektor primer
+```{r}
+library(deaR)
+
+malm_primer <- make_malmquist(
+  primer,
+  percol = 2,
+  arrangement = "vertical",
+  inputs = c(3, 4),
+  outputs = 5
+)
+
+mpi_primer <- malmquist_index(
+  malm_primer,
+  orientation = "oo",
+  rts = "vrs",
+  type1 = "cont"
+)
+
+summary(mpi_primer)
+
+mpi_primer$mi
+mpi_primer$ec
+mpi_primer$ptec
+mpi_primer$sec
+mpi_primer$tc
+
+MI <- as.data.frame(mpi_primer$mi)
+TC <- as.data.frame(mpi_primer$tc)
+SEC <- as.data.frame(mpi_primer$sec)
+
+str(mpi_primer)
+names(mpi_primer)
+
+# Ambil komponen Malmquist
+MI   <- mpi_primer$mi
+TECH <- mpi_primer$tc
+PECH <- mpi_primer$pech
+SECH <- mpi_primer$sech
+
+EFFCH <- PECH * SECH
+TFPCH <- EFFCH * TECH
+max(abs(MI - TFPCH))
+
+library(dplyr)
+library(tidyr)
+
+hasil_mpi_primer <- expand.grid(
+  Tahun = as.numeric(rownames(MI)),
+  Provinsi = colnames(MI)
+) %>%
+  arrange(Provinsi, Tahun) %>%
+  mutate(
+    PECH = as.vector(t(PECH)),
+    SECH = as.vector(t(SECH)),
+    EFFCH = PECH * SECH,
+    TECHCH = as.vector(t(TECH)),
+    TFPCH = as.vector(t(MI))
+  )
+
+#Save Hasil
+library(openxlsx)
+
+write.xlsx(
+  hasil_mpi_primer,
+  "MPI_Primer.xlsx",
+  rowNames = FALSE
+)
+
+#Join DEA statis - Malmquist
+dea_primer_final <- hasil_dea_primer %>%
+  select(
+    Provinsi,
+    Tahun,
+    Output_Expansion,
+    GDP_Sektor_Pertanian,
+    Target_PDRB_Pertanian,
+    Potensi_Peningkatan
+  )
+
+data_primer_final <- dea_primer_final %>%
+  left_join(
+    hasil_mpi_primer,
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  arrange(Provinsi, Tahun)
+
+write.xlsx(
+  data_primer_final,
+  "MPI_DEA_Primer.xlsx",
+  rowNames = FALSE
+)
+```
+
+
+# Produktivitas sektor sekunder
+```{r}
+sekunder <- data_baru %>%
+  select(
+    Provinsi,
+    Tahun,
+    PMTB,
+    Tenker_Industri,
+    GDP_Sektor_Industri
+  ) %>%
+  arrange(Provinsi, Tahun)
+
+#Hitung DEA per tahun
+library(deaR)
+library(dplyr)
+
+hitung_dea_sekunder <- function(df) {
+  
+  dea_data <- make_deadata(
+    df,
+    inputs = c("PMTB", "Tenker_Industri"),
+    outputs = "GDP_Sektor_Industri"
+  )
+  
+  model <- model_basic(
+    dea_data,
+    orientation = "oo",
+    rts = "vrs"
+  )
+  
+  data.frame(
+    Provinsi = df$Provinsi,
+    Tahun = df$Tahun,
+    Output_Expansion = as.numeric(efficiencies(model))
+  )
+}
+
+hasil_dea_sekunder <- sekunder %>%
+  group_split(Tahun) %>%
+  lapply(hitung_dea_sekunder) %>%
+  bind_rows() %>%
+  arrange(Provinsi, Tahun)
+
+head(hasil_dea_sekunder)
+
+hasil_dea_sekunder <- hasil_dea_sekunder %>%
+  left_join(
+    sekunder %>%
+      select(
+        Provinsi,
+        Tahun,
+        GDP_Sektor_Industri
+      ),
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  mutate(
+    Target_PDRB_Industri =
+      Output_Expansion * GDP_Sektor_Industri,
+    
+    Potensi_Peningkatan =
+      (Output_Expansion - 1) * 100
+  )
+```
+#Malmquist sekunder
+```{r}
+malm_sekunder <- make_malmquist(
+  sekunder,
+  percol = 2,
+  arrangement = "vertical",
+  inputs = c(3, 4),
+  outputs = 5
+)
+
+mpi_sekunder <- malmquist_index(
+  malm_sekunder,
+  orientation = "oo",
+  rts = "vrs",
+  type1 = "cont"
+)
+
+names(mpi_sekunder)
+mpi_sekunder$pech
+mpi_sekunder$sech
+mpi_sekunder$tc
+
+MI   <- mpi_sekunder$mi
+TECH <- mpi_sekunder$tc
+PECH <- mpi_sekunder$pech
+SECH <- mpi_sekunder$sech
+
+EFFCH <- PECH * SECH
+max(abs(MI - (EFFCH * TECH)))
+
+#dataset MPI sekunder
+hasil_mpi_sekunder <- expand.grid(
+  Tahun = as.numeric(rownames(MI)),
+  Provinsi = colnames(MI)
+) %>%
+  arrange(Provinsi, Tahun) %>%
+  mutate(
+    PECH = as.vector(t(PECH)),
+    SECH = as.vector(t(SECH)),
+    EFFCH = PECH * SECH,
+    TECHCH = as.vector(t(TECH)),
+    TFPCH = as.vector(t(MI))
+  )
+
+#Gabungkan DEA + Malmquist
+dea_sekunder_final <- hasil_dea_sekunder %>%
+  select(
+    Provinsi,
+    Tahun,
+    Output_Expansion,
+    GDP_Sektor_Industri,
+    Target_PDRB_Industri,
+    Potensi_Peningkatan
+  )
+data_sekunder_final <- dea_sekunder_final %>%
+  left_join(
+    hasil_mpi_sekunder,
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  arrange(Provinsi, Tahun)
+
+write.xlsx(
+  data_sekunder_final,
+  "MPI_DEA_Sekunder.xlsx",
+  rowNames = FALSE
+)
+```
+
+
+#Produktivitas sektor tersier
+```{r}
+tersier <- data_baru %>%
+  select(
+    Provinsi,
+    Tahun,
+    PMTB,
+    Tenker_Jasa,
+    GDP_Sektor_Jasa
+  ) %>%
+  arrange(Provinsi, Tahun)
+
+#DEA pertahun
+hitung_dea_tersier <- function(df) {
+  
+  dea_data <- make_deadata(
+    df,
+    inputs = c("PMTB", "Tenker_Jasa"),
+    outputs = "GDP_Sektor_Jasa"
+  )
+  
+  model <- model_basic(
+    dea_data,
+    orientation = "oo",
+    rts = "vrs"
+  )
+  
+  data.frame(
+    Provinsi = df$Provinsi,
+    Tahun = df$Tahun,
+    Output_Expansion = as.numeric(efficiencies(model))
+  )
+}
+
+hasil_dea_tersier <- hasil_dea_tersier %>%
+  left_join(
+    tersier %>%
+      select(
+        Provinsi,
+        Tahun,
+        GDP_Sektor_Jasa
+      ),
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  mutate(
+    Target_PDRB_Jasa =
+      Output_Expansion * GDP_Sektor_Jasa,
+    
+    Potensi_Peningkatan =
+      (Output_Expansion - 1) * 100
+  )
+
+#Validasi DEA
+hasil_dea_tersier %>%
+  group_by(Tahun) %>%
+  summarise(
+    minimum = min(Output_Expansion),
+    rata_rata = mean(Output_Expansion),
+    maksimum = max(Output_Expansion),
+    jumlah_efisien = sum(abs(Output_Expansion - 1) < 1e-8)
+  )
+
+```
+#Malmquist Tersier
+```{r}
+malm_tersier <- make_malmquist(
+  tersier,
+  percol = 2,
+  arrangement = "vertical",
+  inputs = c(3, 4),
+  outputs = 5
+)
+
+mpi_tersier <- malmquist_index(
+  malm_tersier,
+  orientation = "oo",
+  rts = "vrs",
+  type1 = "cont"
+)
+
+names(mpi_tersier)
+mpi_tersier$mi
+mpi_tersier$pech
+mpi_tersier$sech
+mpi_tersier$tc
+
+MI   <- mpi_tersier$mi
+TECH <- mpi_tersier$tc
+PECH <- mpi_tersier$pech
+SECH <- mpi_tersier$sech
+
+EFFCH <- PECH * SECH
+
+max(abs(MI - (EFFCH * TECH)))
+
+hasil_mpi_tersier <- expand.grid(
+  Tahun = as.numeric(rownames(MI)),
+  Provinsi = colnames(MI)
+) %>%
+  arrange(Provinsi, Tahun) %>%
+  mutate(
+    PECH = as.vector(t(PECH)),
+    SECH = as.vector(t(SECH)),
+    EFFCH = PECH * SECH,
+    TECHCH = as.vector(t(TECH)),
+    TFPCH = as.vector(t(MI))
+  )
+
+dea_tersier_final <- hasil_dea_tersier %>%
+  select(
+    Provinsi,
+    Tahun,
+    Output_Expansion,
+    GDP_Sektor_Jasa,
+    Target_PDRB_Jasa,
+    Potensi_Peningkatan
+  )
+
+data_tersier_final <- dea_tersier_final %>%
+  left_join(
+    hasil_mpi_tersier,
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  arrange(Provinsi, Tahun)
+
+write.xlsx(
+  data_tersier_final,
+  "MPI_DEA_Tersier.xlsx",
+  rowNames = FALSE
+)
+```
+
+
+#Master Panel
+```{r}
+tfp_primer <- data_primer_final %>%
+  select(
+    Provinsi,
+    Tahun,
+    TFPCH_Primer = TFPCH
+  )
+
+tfp_sekunder <- data_sekunder_final %>%
+  select(
+    Provinsi,
+    Tahun,
+    TFPCH_Sekunder = TFPCH
+  )
+
+tfp_tersier <- data_tersier_final %>%
+  select(
+    Provinsi,
+    Tahun,
+    TFPCH_Tersier = TFPCH
+  )
+
+#Gabungkan ketiga sektor
+tfp_3sektor <- tfp_primer %>%
+  full_join(
+    tfp_sekunder,
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  full_join(
+    tfp_tersier,
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  arrange(Provinsi, Tahun)
+```
+
+#Dataset
+```{r}
+library(readxl)
+data_X <- read_excel("D:/Publikasi Ilmiah 2026/Sumatranomics 7/Data Sumatronomics 7.xlsx", 
+    sheet = "Data Bab IV")
+
+master_panel <- data_X %>%
+  left_join(
+    tfp_3sektor,
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  arrange(Provinsi, Tahun)
+
+#Sekarang kita buat dataset khusus regresi
+panel_regresi <- master_panel %>%
+  filter(Tahun >= 2023)
+dim(panel_regresi)
+```
+
+#Struktur data Panel
+```{r}
+library(dplyr)
+
+X_lag <- data_X %>%
+  arrange(Provinsi, Tahun) %>%
+  group_by(Provinsi) %>%
+  mutate(
+    Investasi_lag = lag(Investasi),
+    Kredit_lag = lag(Kredit),
+    Kredit_UMKM_lag = lag(Kredit_UMKM),
+    IPM_lag = lag(IPM),
+    Indeks_Masyarakat_Digital_lag = lag(Indeks_Masyarakat_Digital),
+    IKFD_lag = lag(IKFD),
+    Fintech_lag = lag(Fintech)
+  ) %>%
+  ungroup()
+
+X_lag <- X_lag %>%
+  filter(Tahun >= 2023)
+
+#Gabungkan dengan TFPCH
+Y_tfp <- tfp_3sektor %>%
+  filter(Tahun >= 2023)
+
+panel_regresi <- X_lag %>%
+  select(
+    Provinsi,
+    Tahun,
+    Investasi_lag,
+    Kredit_lag,
+    Kredit_UMKM_lag,
+    IPM_lag,
+    Indeks_Masyarakat_Digital_lag,
+    IKFD_lag,
+    Fintech_lag
+  ) %>%
+  left_join(
+    Y_tfp,
+    by = c("Provinsi", "Tahun")
+  ) %>%
+  arrange(Provinsi, Tahun)
+
+dim(panel_regresi)
+
+#Deskriptif
+panel_regresi %>%
+  summarise(
+    across(
+      where(is.numeric),
+      list(
+        mean = ~mean(.x, na.rm = TRUE),
+        sd = ~sd(.x, na.rm = TRUE),
+        min = ~min(.x, na.rm = TRUE),
+        max = ~max(.x, na.rm = TRUE)
+      )
+    )
+  )
+
+#Korelasi antar X
+X_reg <- panel_regresi %>%
+  select(
+    Investasi_lag,
+    Kredit_lag,
+    Kredit_UMKM_lag,
+    IPM_lag,
+    Indeks_Masyarakat_Digital_lag,
+    IKFD_lag,
+    Fintech_lag
+  )
+cor_matrix <- cor(
+  X_reg,
+  use = "pairwise.complete.obs"
+)
+
+round(cor_matrix, 3)
+
+library(car)
+vif_model <- lm(
+  TFPCH_Primer ~ 
+    Investasi_lag +
+    Kredit_lag +
+    Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    Fintech_lag,
+  data = panel_regresi
+)
+vif(vif_model)
+
+#Variasi Within
+panel_regresi %>%
+  group_by(Provinsi) %>%
+  summarise(
+    sd_Investasi = sd(Investasi_lag),
+    sd_Kredit = sd(Kredit_lag),
+    sd_Kredit_UMKM = sd(Kredit_UMKM_lag),
+    sd_IPM = sd(IPM_lag),
+    sd_IMD = sd(Indeks_Masyarakat_Digital_lag),
+    sd_IKFD = sd(IKFD_lag),
+    sd_Fintech = sd(Fintech_lag)
+  )
+```
+
+#Baru kita menentukan model panel
+```{r}
+library(plm)
+pdata <- pdata.frame(
+  panel_regresi,
+  index = c("Provinsi", "Tahun")
+)
+pdim(pdata)
+
+#Persamaan Primer
+
+#Pooled OLS
+pool_primer <- plm(
+  TFPCH_Primer ~
+    Investasi_lag +
+    Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    Fintech_lag,
+  data = pdata,
+  model = "pooling"
+)
+summary(pool_primer)
+
+#Fixed Effect Primer
+fe_primer <- plm(
+  TFPCH_Primer ~
+    Investasi_lag +
+    Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    Fintech_lag,
+  data = pdata,
+  model = "within"
+)
+summary(fe_primer)
+
+#Random Effect Primer
+re_primer <- plm(
+  TFPCH_Primer ~
+    Investasi_lag +
+    Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    Fintech_lag,
+  data = pdata,
+  model = "random"
+)
+summary(re_primer)
+
+#Persamaan Sekunder
+
+#Pooled
+pool_sekunder <- plm(
+  TFPCH_Sekunder ~
+    Investasi_lag +
+    Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    Fintech_lag,
+  data = pdata,
+  model = "pooling"
+)
+summary(pool_sekunder)
+
+#FEM
+fe_sekunder <- plm(
+  TFPCH_Sekunder ~
+    Investasi_lag +
+    Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    Fintech_lag,
+  data = pdata,
+  model = "within"
+)
+summary(fe_sekunder)
+
+#REM
+re_sekunder <- plm(
+  TFPCH_Sekunder ~
+    Investasi_lag +
+    Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    Fintech_lag,
+  data = pdata,
+  model = "random"
+)
+summary(re_sekunder)
+
+#Persamaan Tersier
+
+#Pooled
+pool_tersier <- plm(
+  TFPCH_Tersier ~
+    Investasi_lag +
+    Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    Fintech_lag,
+  data = pdata,
+  model = "pooling"
+)
+summary(pool_tersier)
+
+#FEM
+fe_tersier <- plm(
+  TFPCH_Tersier ~
+    Investasi_lag +
+    Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    Fintech_lag,
+  data = pdata,
+  model = "within"
+)
+summary(fe_tersier)
+
+#REM
+re_tersier <- plm(
+  TFPCH_Tersier ~
+    Investasi_lag +
+    Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    Fintech_lag,
+  data = pdata,
+  model = "random"
+)
+summary(re_tersier)
+
+
+#Perbandingan test
+
+#Pooled vs Fixed Effect
+pFtest(fe_primer, pool_primer)
+pFtest(fe_sekunder, pool_sekunder)
+pFtest(fe_tersier, pool_tersier)
+
+#Pooled vs Random Effect
+plmtest(
+  pool_sekunder,
+  type = "bp"
+)
+```
+#MMR
+```{r}
+panel_regresi
+
+mmr_base <- lm(
+  cbind(
+    TFPCH_Primer,
+    TFPCH_Sekunder,
+    TFPCH_Tersier
+  ) ~
+    Investasi_lag +
+    Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    Fintech_lag,
+  data = panel_regresi
+)
+summary(mmr_base)
+
+coef(mmr_base)
+
+panel_mmr <- panel_regresi %>%
+  mutate(
+    Provinsi = factor(Provinsi)
+  )
+levels(panel_mmr$Provinsi)
+mmr_fe <- lm(
+  cbind(
+    TFPCH_Primer,
+    TFPCH_Sekunder,
+    TFPCH_Tersier
+  ) ~
+    Investasi_lag +
+    Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    Fintech_lag +
+    Provinsi,
+  data = panel_mmr
+)
+summary(mmr_fe)
+
+anova(mmr_base, mmr_fe)
+```
+#Panel Transform
+```{r}
+panel_transform <- panel_regresi %>%
+  mutate(
+    # Transformasi Y
+    ln_TFPCH_Primer = log(TFPCH_Primer),
+    ln_TFPCH_Sekunder = log(TFPCH_Sekunder),
+    ln_TFPCH_Tersier = log(TFPCH_Tersier),
+
+    # Transformasi X tertentu
+    ln_Investasi_lag = log(Investasi_lag),
+    ln_Kredit_UMKM_lag = log(Kredit_UMKM_lag),
+    ln_Fintech_lag = log(Fintech_lag),
+
+    # Provinsi sebagai fixed effect
+    Provinsi = factor(Provinsi)
+  )
+
+
+library(plm)
+
+pdata_log <- pdata.frame(
+  panel_transform,
+  index = c("Provinsi", "Tahun")
+)
+
+pdim(pdata_log)
+
+pool_primer_log <- plm(
+  ln_TFPCH_Primer ~
+    ln_Investasi_lag +
+    ln_Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    ln_Fintech_lag,
+  data = pdata_log,
+  model = "pooling"
+)
+summary(pool_primer_log)
+```
+#Metode PLS
+```{r}
+library(pls)
+data_pls <- panel_transform %>%
+  select(
+    ln_TFPCH_Primer,
+    ln_TFPCH_Sekunder,
+    ln_TFPCH_Tersier,
+    ln_Investasi_lag,
+    ln_Kredit_UMKM_lag,
+    IPM_lag,
+    Indeks_Masyarakat_Digital_lag,
+    IKFD_lag,
+    ln_Fintech_lag
+  )
+dim(data_pls)
+
+#Model PLS Primer
+pls_primer <- plsr(
+  ln_TFPCH_Primer ~
+    ln_Investasi_lag +
+    ln_Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    ln_Fintech_lag,
+  data = data_pls,
+  scale = TRUE,
+  validation = "LOO"
+)
+validationplot(
+  pls_primer,
+  val.type = "RMSEP"
+)
+summary(pls_primer)
+explvar(pls_primer)
+
+
+pls_primer_final <- plsr(
+  ln_TFPCH_Primer ~
+    ln_Investasi_lag +
+    ln_Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    ln_Fintech_lag,
+  data = data_pls,
+  scale = TRUE,
+  ncomp = 2
+)
+
+VIP <- function(model, ncomp) {
+  
+  # Bobot X
+  W <- model$loading.weights[, 1:ncomp, drop = FALSE]
+  
+  # Scores
+  T <- model$scores[, 1:ncomp, drop = FALSE]
+  
+  # Loading Y
+  Q <- model$Yloadings[, 1:ncomp, drop = FALSE]
+  
+  # SSY setiap komponen
+  SSY <- colSums(T^2) * as.numeric(Q)^2
+  
+  # VIP
+  VIP <- sqrt(
+    nrow(W) *
+      rowSums(
+        sweep(W^2, 2, SSY, "*")
+      ) /
+      sum(SSY)
+  )
+  
+  names(VIP) <- rownames(W)
+  
+  return(VIP)
+}
+
+vip_primer <- VIP(
+  pls_primer_final,
+  ncomp = 2
+)
+
+sort(vip_primer, decreasing = TRUE)
+
+dim(pls_primer_final$Yloadings)
+
+vip_primer_df <- data.frame(
+  Variabel = names(vip_primer),
+  VIP = as.numeric(vip_primer)
+) %>%
+  arrange(desc(VIP))
+
+vip_primer_df
+
+vip_primer_df <- vip_primer_df %>%
+  mutate(
+    Importance = case_when(
+      VIP >= 1 ~ "Penting",
+      VIP >= 0.8 ~ "Sedang",
+      TRUE ~ "Rendah"
+    )
+  )
+
+vip_primer_df
+
+coef_primer <- coef(
+  pls_primer_final,
+  ncomp = 2
+)
+
+coef_primer
+
+coef_primer_df <- data.frame(
+  Variabel = rownames(coef_primer),
+  Koefisien = as.numeric(coef_primer)
+)
+
+coef_primer_df
+
+hasil_vip_primer <- vip_primer_df %>%
+  left_join(
+    coef_primer_df,
+    by = "Variabel"
+  ) %>%
+  arrange(desc(VIP))
+
+hasil_vip_primer
+
+coef_primer <- coef(
+  pls_primer_final,
+  ncomp = 2
+)
+
+coef_primer
+
+hasil_vip_primer <- data.frame(
+  Variabel = names(vip_primer),
+  VIP = as.numeric(vip_primer)
+) %>%
+  left_join(
+    data.frame(
+      Variabel = rownames(coef_primer),
+      Koefisien = as.numeric(coef_primer)
+    ),
+    by = "Variabel"
+  ) %>%
+  arrange(desc(VIP))
+
+hasil_vip_primer
+```
+
+```{r}
+names(data_primer_final)
+
+library(dplyr)
+library(ggplot2)
+library(ggrepel)
+
+plot_primer_2025 <- data_primer_final %>%
+  filter(Tahun == 2025) %>%
+  select(
+    Provinsi,
+    Output_Expansion,
+    TFPCH
+  )
+plot_primer_2025
+
+ggplot(
+  plot_primer_2025,
+  aes(
+    x = Output_Expansion,
+    y = TFPCH
+  )
+) +
+  geom_point(size = 3) +
+  geom_text_repel(
+    aes(label = Provinsi),
+    size = 3.5
+  ) +
+  geom_vline(
+    xintercept = 1,
+    linetype = "dashed"
+  ) +
+  geom_hline(
+    yintercept = 1,
+    linetype = "dashed"
+  ) +
+  labs(
+    title = "Posisi Provinsi dalam Efisiensi dan Produktivitas Sektor Primer",
+    subtitle = "Tahun 2025",
+    x = "Efisiensi DEA",
+    y = "TFPCH Malmquist"
+  ) +
+  theme_minimal()
+
+plot_primer_2025 <- plot_primer_2025 %>%
+  mutate(
+    Kuadran = case_when(
+      Output_Expansion >= 1 & TFPCH >= 1 ~ "I - Efisien & Produktivitas Meningkat",
+      Output_Expansion < 1  & TFPCH >= 1 ~ "II - Inefisien & Produktivitas Meningkat",
+      Output_Expansion < 1  & TFPCH < 1  ~ "III - Prioritas Optimalisasi",
+      Output_Expansion>= 1 & TFPCH < 1  ~ "IV - Efisien tetapi Produktivitas Menurun"
+    )
+  )
+plot_primer_2025 %>%
+  select(Provinsi, Output_Expansion, TFPCH_Primer, Kuadran)
+```
+
+
+#uat ulang dataset PLS part setengah 12 primer
+
+```{r}
+library(pls)
+library(dplyr)
+
+data_pls <- panel_transform %>%
+  select(
+    Provinsi,
+    Tahun,
+    
+    # Y
+    TFPCH_Primer,
+    TFPCH_Sekunder,
+    TFPCH_Tersier,
+    
+    # X
+    ln_Investasi_lag,
+    ln_Kredit_UMKM_lag,
+    IPM_lag,
+    Indeks_Masyarakat_Digital_lag,
+    IKFD_lag,
+    ln_Fintech_lag
+  )
+
+dim(data_pls)
+
+#Model PLS-R Primer
+
+pls_primer <- plsr(
+  TFPCH_Primer ~
+    ln_Investasi_lag +
+    ln_Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    ln_Fintech_lag,
+  data = data_pls,
+  scale = TRUE,
+  validation = "LOO"
+)
+
+summary(pls_primer)
+explvar(pls_primer)
+validationplot(
+  pls_primer,
+  val.type = "RMSEP"
+)
+
+#Bentuk model PLS-R Primer final
+pls_primer_final <- plsr(
+  TFPCH_Primer ~
+    ln_Investasi_lag +
+    ln_Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    ln_Fintech_lag,
+  data = data_pls,
+  scale = TRUE,
+  ncomp = 2
+)
+summary(pls_primer_final)
+
+#Lihat kemampuan model
+R2(pls_primer_final, estimate = "train", intercept = TRUE)
+
+#menentukan faktor mana yang perlu diprioritaskan untuk optimalisasi produktivitas primer
+
+VIP <- function(model, ncomp) {
+
+  W <- model$loading.weights[, 1:ncomp, drop = FALSE]
+
+  T <- model$scores[, 1:ncomp, drop = FALSE]
+
+  Q <- model$Yloadings[, 1:ncomp, drop = FALSE]
+
+  SSY <- colSums(T^2) * as.numeric(Q)^2
+
+  VIP <- sqrt(
+    nrow(W) *
+      rowSums(
+        sweep(W^2, 2, SSY, "*")
+      ) /
+      sum(SSY)
+  )
+
+  names(VIP) <- rownames(W)
+
+  return(VIP)
+}
+
+vip_primer <- VIP(
+  pls_primer_final,
+  ncomp = 2
+)
+
+vip_primer_df <- data.frame(
+  Variabel = names(vip_primer),
+  VIP = as.numeric(vip_primer)
+) %>%
+  arrange(desc(VIP))
+
+vip_primer_df
+
+#Ambil koefisien PLS:
+coef_primer <- coef(
+  pls_primer_final,
+  ncomp = 2
+)
+
+coef_primer
+coef_primer_df <- data.frame(
+  Variabel = rownames(coef_primer),
+  Koefisien = as.numeric(coef_primer)
+)
+
+coef_primer_df
+
+hasil_primer_pls <- vip_primer_df %>%
+  left_join(
+    coef_primer_df,
+    by = "Variabel"
+  ) %>%
+  mutate(
+    Arah = ifelse(
+      Koefisien > 0,
+      "Positif",
+      "Negatif"
+    )
+  ) %>%
+  arrange(desc(VIP))
+
+hasil_primer_pls
+```
+
+
+#uat ulang dataset PLS part setengah 12 sekunder
+```{r}
+pls_sekunder <- plsr(
+  TFPCH_Sekunder ~
+    ln_Investasi_lag +
+    ln_Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    ln_Fintech_lag,
+  data = data_pls,
+  scale = TRUE,
+  validation = "LOO"
+)
+
+validationplot(
+  pls_sekunder,
+  val.type = "RMSEP"
+)
+
+pls_sekunder_final <- plsr(
+  TFPCH_Sekunder ~
+    ln_Investasi_lag +
+    ln_Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    ln_Fintech_lag,
+  data = data_pls,
+  scale = TRUE,
+  ncomp = 2
+)
+
+vip_sekunder <- VIP(
+  pls_sekunder_final,
+  ncomp = 2
+)
+
+sort(vip_sekunder, decreasing = TRUE)
+
+coef_sekunder <- coef(
+  pls_sekunder_final,
+  ncomp = 2
+)
+
+coef_sekunder
+
+vip_sekunder_df <- data.frame(
+  Variabel = names(vip_sekunder),
+  VIP = as.numeric(vip_sekunder)
+)
+
+coef_sekunder_df <- data.frame(
+  Variabel = rownames(coef_sekunder),
+  Koefisien = as.numeric(coef_sekunder)
+)
+
+hasil_sekunder_pls <- vip_sekunder_df %>%
+  left_join(
+    coef_sekunder_df,
+    by = "Variabel"
+  ) %>%
+  mutate(
+    Arah = ifelse(
+      Koefisien > 0,
+      "Positif",
+      "Negatif"
+    )
+  ) %>%
+  arrange(desc(VIP))
+
+hasil_sekunder_pls
+```
+
+#uat ulang dataset PLS part setengah 12 tersier
+```{r}
+pls_tersier <- plsr(
+  TFPCH_Tersier ~
+    ln_Investasi_lag +
+    ln_Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    ln_Fintech_lag,
+  data = data_pls,
+  scale = TRUE,
+  validation = "LOO"
+)
+
+explvar(pls_tersier)
+validationplot(
+  pls_tersier,
+  val.type = "RMSEP"
+)
+
+pls_tersier_final <- plsr(
+  TFPCH_Tersier ~
+    ln_Investasi_lag +
+    ln_Kredit_UMKM_lag +
+    IPM_lag +
+    Indeks_Masyarakat_Digital_lag +
+    IKFD_lag +
+    ln_Fintech_lag,
+  data = data_pls,
+  scale = TRUE,
+  ncomp = 2
+)
+
+vip_tersier <- VIP(
+  pls_tersier_final,
+  ncomp = 2
+)
+
+sort(vip_tersier, decreasing = TRUE)
+
+coef_tersier <- coef(
+  pls_tersier_final,
+  ncomp = 2
+)
+
+coef_tersier
+
+vip_tersier_df <- data.frame(
+  Variabel = names(vip_tersier),
+  VIP = as.numeric(vip_tersier)
+)
+
+coef_tersier_df <- data.frame(
+  Variabel = rownames(coef_tersier),
+  Koefisien = as.numeric(coef_tersier)
+)
+
+hasil_tersier_pls <- vip_tersier_df %>%
+  left_join(
+    coef_tersier_df,
+    by = "Variabel"
+  ) %>%
+  mutate(
+    Arah = ifelse(
+      Koefisien > 0,
+      "Positif",
+      "Negatif"
+    )
+  ) %>%
+  arrange(desc(VIP))
+
+hasil_tersier_pls
+```
+
